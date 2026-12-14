@@ -8,6 +8,7 @@ DATA_URL <- paste0(
 )
 DATA_PATH <- file.path("data", "diabetes.csv")
 OUTPUT_DIR <- "results"
+PLOT_DIR <- "plots"
 RANDOM_SEED <- 2026L
 TRAIN_FRACTION <- 0.8
 
@@ -247,6 +248,7 @@ main <- function() {
   }))
 
   dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
+  dir.create(PLOT_DIR, recursive = TRUE, showWarnings = FALSE)
   write.csv(performance, file.path(OUTPUT_DIR, "test_metrics.csv"), row.names = FALSE)
   write.csv(
     coefficients,
@@ -254,12 +256,12 @@ main <- function() {
     row.names = FALSE
   )
 
-  grDevices::png(file.path(OUTPUT_DIR, "roc_curves.png"), width = 900, height = 700)
+  grDevices::png(file.path(PLOT_DIR, "roc_curves.png"), width = 900, height = 700)
   save_roc_plot(test, test_predictions)
   grDevices::dev.off()
 
   grDevices::png(
-    file.path(OUTPUT_DIR, "glucose_probability.png"),
+    file.path(PLOT_DIR, "glucose_probability.png"),
     width = 900,
     height = 700
   )
@@ -270,7 +272,8 @@ main <- function() {
   cat("Training observations:", nrow(train), "\n")
   cat("Held-out test observations:", nrow(test), "\n\n")
   print(performance, row.names = FALSE, digits = 3)
-  cat("\nResults written to:", OUTPUT_DIR, "\n")
+  cat("\nMetrics written to:", OUTPUT_DIR, "\n")
+  cat("Plots written to:", PLOT_DIR, "\n")
 }
 
 if (sys.nframe() == 0L) {

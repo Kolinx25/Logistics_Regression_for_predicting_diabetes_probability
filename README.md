@@ -21,7 +21,7 @@ cd Logistics_Regression_for_predicting_diabetes_probability
 Rscript Script.R
 ```
 
-The script downloads the dataset to `data/diabetes.csv` on its first run and writes generated files to `results/`. Both directories are excluded from version control so downloaded data and machine-generated results are not mistaken for source files.
+The script downloads the dataset to `data/diabetes.csv` on its first run, writes metrics to `results/`, and saves generated plots to `plots/`. The `data/` and `results/` directories are excluded from version control; the `plots/` directory also contains the project's existing figures.
 
 ## Dataset and preprocessing
 
@@ -35,8 +35,12 @@ The test set is held out from model fitting and threshold selection. The Youden-
 | --- | --- |
 | `results/test_metrics.csv` | Held-out model metrics and training-selected threshold |
 | `results/model_coefficients.csv` | Logistic regression coefficient estimates and inference statistics |
-| `results/roc_curves.png` | ROC curves on the held-out test set |
-| `results/glucose_probability.png` | Glucose-only predicted probability curve with training observations |
+| `plots/roc_curves.png` | ROC curves on the held-out test set (generated when the script runs) |
+| `plots/glucose_probability.png` | Glucose-only probability curve (generated when the script runs) |
+| `plots/BMI_vs_Probability_of_Outcome.png` | Existing BMI probability figure |
+| `plots/LM.png` | Existing linear-model figure |
+| `plots/Model_Comparison.png` | Existing model-comparison figure |
+| `plots/logistic_curves.png` | Existing logistic-regression curves |
 
 ## Limitations
 
