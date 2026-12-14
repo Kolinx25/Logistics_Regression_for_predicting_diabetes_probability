@@ -1,691 +1,278 @@
-# Predicting the occurrence of diabetes
+# Diabetes risk classification with logistic regression
+#
+# Run from the repository root with: Rscript Script.R
 
-# Install and load packages
-if (!require(pacman)) {
-  install.packages("pacman")
+DATA_URL <- paste0(
+  "https://raw.githubusercontent.com/plotly/datasets/",
+  "master/diabetes.csv"
+)
+DATA_PATH <- file.path("data", "diabetes.csv")
+OUTPUT_DIR <- "results"
+RANDOM_SEED <- 2026L
+TRAIN_FRACTION <- 0.8
+
+load_diabetes_data <- function(path = DATA_PATH) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+
+  if (!file.exists(path)) {
+    download.file(DATA_URL, path, mode = "wb", quiet = TRUE)
+  }
+
+  data <- read.csv(path, check.names = FALSE)
+  names(data) <- tolower(gsub("[^[:alnum:]]", "", names(data)))
+
+  required_columns <- c("glucose", "bloodpressure", "outcome")
+  missing_columns <- setdiff(required_columns, names(data))
+  if (length(missing_columns) > 0L) {
+    stop(
+      "Dataset is missing required columns: ",
+      paste(missing_columns, collapse = ", "),
+      call. = FALSE
+    )
+  }
+
+  data <- data[, required_columns]
+  data[] <- lapply(data, function(column) {
+    suppressWarnings(as.numeric(as.character(column)))
+  })
+
+  valid_rows <- complete.cases(data) &
+    is.finite(data$glucose) &
+    is.finite(data$bloodpressure) &
+    data$glucose > 0 &
+    data$bloodpressure > 0 &
+    data$outcome %in% c(0, 1)
+  data <- data[valid_rows, , drop = FALSE]
+  data$outcome <- as.integer(data$outcome)
+
+  if (nrow(data) == 0L || length(unique(data$outcome)) != 2L) {
+    stop("Dataset must contain valid observations for both outcome classes.",
+         call. = FALSE)
+  }
+
+  data
 }
 
-pacman::p_load(
-  tidyverse,
-  arsenal,
-  kableExtra,
-  pscl,
-  ROCR,
-  performance,
-  see,
-  tidymodels
-)
+stratified_split <- function(data, train_fraction, seed) {
+  set.seed(seed)
+  training_rows <- unlist(lapply(split(seq_len(nrow(data)), data$outcome), function(rows) {
+    if (length(rows) < 2L) {
+      stop("Each outcome class needs at least two observations.", call. = FALSE)
+    }
+    sample(rows, size = floor(length(rows) * train_fraction))
+  }), use.names = FALSE)
 
-# Dataset
-url_base <- "https://raw.githubusercontent.com/plotly/"
-data_path <- "datasets/master/diabetes.csv"
-
-# Load data
-diabetes_data <- read_csv(
-  paste0(url_base, data_path)
-)
-
-# Standardizing column names
-colnames(diabetes_data) <- tolower(colnames(diabetes_data))
-
-# Inspect data
-head(diabetes_data)
-colnames(diabetes_data)
-str(diabetes_data)
-
-# Convert outcome to factor for classification evaluation
-diabetes_data$outcome <- factor(
-  diabetes_data$outcome,
-  levels = c(0, 1)
-)
-
-# Plot: Outcome vs BMI
-ggplot(diabetes_data, aes(x = bmi, y = as.numeric(as.character(outcome)))) +
-  geom_point() +
-  geom_smooth(
-    method = "lm",
-    formula = y ~ x,
-    se = FALSE
-  ) +
-  labs(
-    title = "Model outcome vs. BMI by linear regression",
-    x = "BMI",
-    y = "Outcome"
+  list(
+    train = data[training_rows, , drop = FALSE],
+    test = data[-training_rows, , drop = FALSE]
   )
+}
 
-ggsave(
-  "LM.png",
-  dpi = 300
-)
+binary_metrics <- function(truth, probability, threshold) {
+  predicted <- as.integer(probability >= threshold)
+  true_positive <- sum(truth == 1L & predicted == 1L)
+  true_negative <- sum(truth == 0L & predicted == 0L)
+  false_positive <- sum(truth == 0L & predicted == 1L)
+  false_negative <- sum(truth == 1L & predicted == 0L)
 
-# Univariable logistic regression model
-# Outcome is predicted using BMI only
+  sensitivity <- if (true_positive + false_negative == 0L) {
+    NA_real_
+  } else {
+    true_positive / (true_positive + false_negative)
+  }
+  specificity <- if (true_negative + false_positive == 0L) {
+    NA_real_
+  } else {
+    true_negative / (true_negative + false_positive)
+  }
+  precision <- if (true_positive + false_positive == 0L) {
+    NA_real_
+  } else {
+    true_positive / (true_positive + false_positive)
+  }
 
-logistic_uni <- glm(
-  outcome ~ bmi,
-  data = diabetes_data,
-  family = binomial(link = "logit")
-)
-
-summary(logistic_uni)
-
-# Create a new dataframe for prediction
-# BMI values come from the original dataset
-
-new_data <- data.frame(
-  bmi = diabetes_data$bmi
-)
-
-# Generate predicted probabilities
-# type = "response" gives probabilities between 0 and 1
-
-predicted_probs <- predict(
-  logistic_uni,
-  newdata = new_data,
-  type = "response"
-)
-
-head(predicted_probs)
-
-# Add predictions to the new dataframe
-
-new_data$predicted_prob <- predicted_probs
-
-# Add the actual outcome for plotting
-
-new_data$outcome <- as.numeric(
-  as.character(diabetes_data$outcome)
-)
-
-# Sort by BMI so that the logistic curve is drawn correctly
-
-new_data <- new_data %>%
-  arrange(bmi)
-
-# Generate BMI vs probability plot
-
-ggplot(
-  data = new_data,
-  aes(x = bmi, y = outcome)
-) +
-
-  # Raw outcome observations
-  geom_jitter(
-    height = 0.05,
-    width = 0,
-    alpha = 0.2
-  ) +
-
-  # Logistic regression probability curve
-  geom_line(
-    aes(
-      x = bmi,
-      y = predicted_prob
-    ),
-    linewidth = 1.2
-  ) +
-
-  labs(
-    x = "BMI",
-    y = "Probability of outcome",
-    title = "BMI vs Probability of Outcome"
-  ) +
-
-  theme_bw(base_size = 12)
-
-ggsave(
-  "BMI_vs_Probability_of_Outcome.png",
-  dpi = 300
-)
-
-# Multivariable logistic regression model
-# Predictors: BMI, glucose and blood pressure
-
-logistic_multi <- glm(
-  outcome ~ bmi + glucose + bloodpressure,
-  data = diabetes_data,
-  family = binomial(link = "logit")
-)
-
-summary(logistic_multi)
-
-# Compare models using log-likelihood
-
-ll_model_1 <- logLik(logistic_uni)
-ll_model_2 <- logLik(logistic_multi)
-
-model_comparison <- data.frame(
-  Model = c(
-    "1: Univariable Model",
-    "2: Multivariable Model"
-  ),
-  LogLikelihood = c(
-    as.numeric(ll_model_1),
-    as.numeric(ll_model_2)
+  c(
+    threshold = threshold,
+    accuracy = mean(predicted == truth),
+    sensitivity = sensitivity,
+    specificity = specificity,
+    precision = precision,
+    balanced_accuracy = mean(c(sensitivity, specificity), na.rm = TRUE),
+    roc_auc = rank_auc(truth, probability)
   )
-)
+}
 
-# Sort from highest to lowest log-likelihood
+rank_auc <- function(truth, probability) {
+  positive_count <- sum(truth == 1L)
+  negative_count <- sum(truth == 0L)
+  if (positive_count == 0L || negative_count == 0L) {
+    return(NA_real_)
+  }
 
-print(
-  model_comparison[
-    order(
-      model_comparison$LogLikelihood,
-      decreasing = TRUE
-    ),
-  ]
-)
+  positive_ranks <- rank(probability, ties.method = "average")[truth == 1L]
+  (sum(positive_ranks) - positive_count * (positive_count + 1) / 2) /
+    (positive_count * negative_count)
+}
 
-# Create dataframe for plotting both models
+youden_threshold <- function(truth, probability) {
+  thresholds <- sort(unique(c(0, probability, 1)))
+  scores <- vapply(thresholds, function(threshold) {
+    metrics <- binary_metrics(truth, probability, threshold)
+    metrics[["sensitivity"]] + metrics[["specificity"]] - 1
+  }, numeric(1))
 
-plot_df <- data.frame(
-  outcome = as.numeric(
-    as.character(diabetes_data$outcome)
-  ),
-  bmi = diabetes_data$bmi,
-  glucose = diabetes_data$glucose,
-  bloodpressure = diabetes_data$bloodpressure
-)
+  thresholds[which.max(scores)]
+}
 
-# Predict outcome probability using BMI only
+roc_coordinates <- function(truth, probability) {
+  thresholds <- sort(unique(c(0, probability, 1)), decreasing = TRUE)
+  points <- lapply(thresholds, function(threshold) {
+    metrics <- binary_metrics(truth, probability, threshold)
+    c(fpr = 1 - metrics[["specificity"]], tpr = metrics[["sensitivity"]])
+  })
+  as.data.frame(do.call(rbind, points))
+}
 
-plot_df$predicted_probs_uni <- predict(
-  logistic_uni,
-  newdata = data.frame(
-    bmi = diabetes_data$bmi
-  ),
-  type = "response"
-)
-
-# Predict outcome probability using the multivariable model
-# Glucose and blood pressure are held at their means
-
-plot_df$predicted_probs_multi <- predict(
-  logistic_multi,
-  newdata = data.frame(
-    bmi = diabetes_data$bmi,
-    glucose = mean(diabetes_data$glucose),
-    bloodpressure = mean(diabetes_data$bloodpressure)
-  ),
-  type = "response"
-)
-
-# Sort by BMI so the curves are plotted correctly
-
-plot_df <- plot_df %>%
-  arrange(bmi)
-
-# Plot the two logistic regression curves
-
-ggplot(
-  plot_df,
-  aes(x = bmi, y = outcome)
-) +
-
-  # Raw observations
-  geom_jitter(
-    height = 0.05,
-    width = 0,
-    alpha = 0.2
-  ) +
-
-  # Univariable model
-  geom_line(
-    aes(
-      x = bmi,
-      y = predicted_probs_uni,
-      color = "Model 1: Univariable"
-    ),
-    linewidth = 1
-  ) +
-
-  # Multivariable model
-  geom_line(
-    aes(
-      x = bmi,
-      y = predicted_probs_multi,
-      color = "Model 2: Multivariable"
-    ),
-    linewidth = 1
-  ) +
-
-  labs(
-    x = "BMI",
-    y = "Probability of outcome",
-    color = "Models"
-  ) +
-
-  scale_color_manual(
-    values = c(
-      "Model 1: Univariable" = "red",
-      "Model 2: Multivariable" = "blue"
-    )
-  ) +
-
-  theme_minimal() +
-
-  theme(
-    legend.position = "bottom",
-    text = element_text(size = 12)
+save_roc_plot <- function(test, predictions) {
+  colors <- c("#2563EB", "#DC2626")
+  model_names <- names(predictions)
+  plot(
+    NA,
+    xlim = c(0, 1),
+    ylim = c(0, 1),
+    xlab = "False positive rate",
+    ylab = "True positive rate",
+    main = "Held-out ROC curves",
+    asp = 1
   )
+  abline(a = 0, b = 1, lty = 2, col = "grey65")
 
-ggsave(
-  "logistic_curves.png",
-  dpi = 300
-)
+  for (index in seq_along(predictions)) {
+    points <- roc_coordinates(test$outcome, predictions[[index]])
+    lines(points$fpr, points$tpr, col = colors[[index]], lwd = 2)
+  }
 
-# Compare models using the performance package
-
-comparison <- performance::compare_performance(
-  logistic_uni,
-  logistic_multi,
-  rank = TRUE
-)
-
-# Visualize model comparison
-
-plot(comparison)
-
-ggsave(
-  "Model_Comparison.png",
-  dpi = 300
-)
-
-# Fit the null model
-# This model contains only the intercept
-
-null_model <- glm(
-  outcome ~ 1,
-  data = diabetes_data,
-  family = binomial(link = "logit")
-)
-
-# Extract log-likelihoods
-
-logLik_full <- logLik(logistic_multi)
-logLik_null <- logLik(null_model)
-
-# Calculate McFadden's pseudo-R-squared
-
-mcfadden_r2 <- 1 -
-  (as.numeric(logLik_full) /
-    as.numeric(logLik_null))
-
-cat(
-  "McFadden's R-squared:",
-  mcfadden_r2,
-  "\n"
-)
-
-# Summary of all variables using the arsenal package
-
-my_controls <- tableby.control(
-  test = TRUE,
-  total = TRUE,
-  numeric.stats = c(
-    "meansd",
-    "medianq1q3",
-    "range",
-    "Nmiss2"
-  ),
-  cat.stats = c(
-    "countpct",
-    "Nmiss2"
-  ),
-  stats.labels = list(
-    meansd = "Mean (SD)",
-    medianq1q3 = "Median (Q1, Q3)",
-    range = "Min - Max",
-    Nmiss2 = "Missing",
-    meanCI = "Mean (95%CI)"
+  legend(
+    "bottomright",
+    legend = model_names,
+    col = colors,
+    lwd = 2,
+    bty = "n"
   )
-)
+}
 
-prevar <- colnames(diabetes_data)[
-  !colnames(diabetes_data) %in% "outcome"
-]
+save_probability_plot <- function(model, training) {
+  glucose_range <- seq(
+    min(training$glucose),
+    max(training$glucose),
+    length.out = 200
+  )
+  curve_data <- data.frame(glucose = glucose_range)
+  curve_data$probability <- predict(model, newdata = curve_data, type = "response")
 
-mylabels <- as.list(prevar)
-names(mylabels) <- prevar
+  plot(
+    curve_data$glucose,
+    curve_data$probability,
+    type = "l",
+    lwd = 2,
+    col = "#2563EB",
+    ylim = c(0, 1),
+    xlab = "Glucose",
+    ylab = "Estimated probability",
+    main = "Glucose-only logistic regression"
+  )
+  points(
+    training$glucose,
+    jitter(training$outcome, amount = 0.04),
+    pch = 16,
+    cex = 0.55,
+    col = grDevices::adjustcolor("grey30", alpha.f = 0.35)
+  )
+}
 
-tab <- tableby(
-  as.formula(
-    paste(
-      "outcome",
-      paste(prevar, collapse = "+"),
-      sep = "~"
-    )
-  ),
-  data = diabetes_data,
-  control = my_controls
-)
+main <- function() {
+  data <- load_diabetes_data()
+  split <- stratified_split(data, TRAIN_FRACTION, RANDOM_SEED)
+  train <- split$train
+  test <- split$test
 
-kable(
-  summary(
-    tab,
-    labelTranslations = mylabels,
-    text = TRUE
-  ),
-  caption = "Data summary"
-) %>%
-  kable_styling(
-    latex_options = c(
-      "scale_down",
-      "hold_position"
+  models <- list(
+    "Glucose only" = glm(
+      outcome ~ glucose,
+      data = train,
+      family = binomial(link = "logit")
+    ),
+    "Glucose + blood pressure" = glm(
+      outcome ~ glucose + bloodpressure,
+      data = train,
+      family = binomial(link = "logit")
     )
   )
 
-# Model Evaluation using ROCR
-
-# Generate predicted probabilities from the multivariable model
-
-predicted <- predict(
-  logistic_multi,
-  type = "response"
-)
-
-# Create ROCR prediction object
-
-pred <- ROCR::prediction(
-  predicted,
-  diabetes_data$outcome
-)
-
-# ROC curve
-# TPR = True Positive Rate = Sensitivity
-# FPR = False Positive Rate = 1 - Specificity
-
-perf_roc <- ROCR::performance(
-  pred,
-  "tpr",
-  "fpr"
-)
-
-plot(
-  perf_roc,
-  main = "ROC Curve"
-)
-
-abline(
-  a = 0,
-  b = 1,
-  lty = 2,
-  col = "blue"
-)
-
-# Sensitivity by cutoff
-
-perf_sens <- ROCR::performance(
-  pred,
-  "sens",
-  "cutoff"
-)
-
-plot(
-  perf_sens,
-  main = "Sensitivity by Cutoff"
-)
-
-# Specificity by cutoff
-
-perf_spec <- ROCR::performance(
-  pred,
-  "spec",
-  "cutoff"
-)
-
-plot(
-  perf_spec,
-  main = "Specificity by Cutoff"
-)
-
-# Sensitivity versus specificity
-
-perf_sens_spec <- ROCR::performance(
-  pred,
-  "sens",
-  "spec"
-)
-
-plot(
-  perf_sens_spec,
-  main = "Sensitivity vs Specificity",
-  xlab = "Sensitivity",
-  ylab = "Specificity"
-)
-
-# Extract sensitivity, specificity and cutoffs
-
-sensitivity <- perf_sens_spec@x.values[[1]]
-specificity <- perf_sens_spec@y.values[[1]]
-cutoff <- perf_sens_spec@alpha.values[[1]]
-
-# Calculate sensitivity + specificity
-
-youden_sum <- sensitivity + specificity
-
-# Find cutoff that maximizes sensitivity + specificity
-
-best_index <- which.max(
-  youden_sum
-)
-
-best_cutoff <- cutoff[best_index]
-
-best_sensitivity <- sensitivity[best_index]
-
-best_specificity <- specificity[best_index]
-
-# Display optimal cutoff results
-
-youden_results <- data.frame(
-  cutoff = best_cutoff,
-  sensitivity = best_sensitivity,
-  specificity = best_specificity,
-  sensitivity_plus_specificity = youden_sum[best_index],
-  youden_j = youden_sum[best_index] - 1
-)
-
-youden_results
-
-# Accuracy by cutoff
-
-perf_acc <- ROCR::performance(
-  pred,
-  "acc",
-  "cutoff"
-)
-
-plot(
-  perf_acc,
-  main = "Accuracy by Cutoff",
-  xlab = "Cutoff",
-  ylab = "Accuracy"
-)
-
-# Extract accuracy and cutoffs
-
-accuracy <- perf_acc@y.values[[1]]
-accuracy_cutoffs <- perf_acc@x.values[[1]]
-
-# Find cutoff with highest accuracy
-
-accuracy_index <- which.max(
-  accuracy
-)
-
-best_accuracy_cutoff <- accuracy_cutoffs[
-  accuracy_index
-]
-
-best_accuracy <- accuracy[
-  accuracy_index
-]
-
-accuracy_results <- data.frame(
-  cutoff = best_accuracy_cutoff,
-  accuracy = best_accuracy
-)
-
-accuracy_results
-
-# AUC using ROCR
-
-perf_auc <- ROCR::performance(
-  pred,
-  "auc"
-)
-
-auc_rocr <- perf_auc@y.values[[1]]
-
-cat(
-  "ROCR AUC:",
-  auc_rocr,
-  "\n"
-)
-
-# Model Evaluation using tidymodels / yardstick
-
-# Generate predicted classes using a 0.5 cutoff
-
-probs <- predict(
-  logistic_multi,
-  type = "response"
-)
-
-predicted_classes <- ifelse(
-  probs >= 0.5,
-  "1",
-  "0"
-)
-
-# Create dataframe containing actual and predicted outcomes
-
-results <- data.frame(
-  truth = factor(
-    diabetes_data$outcome,
-    levels = c("0", "1")
-  ),
-  estimate = factor(
-    predicted_classes,
-    levels = c("0", "1")
+  train_predictions <- lapply(models, predict, newdata = train, type = "response")
+  test_predictions <- lapply(models, predict, newdata = test, type = "response")
+  thresholds <- mapply(
+    youden_threshold,
+    lapply(train_predictions, function(probability) train$outcome),
+    train_predictions
   )
-)
 
-# Confusion matrix
+  performance <- do.call(rbind, lapply(seq_along(models), function(index) {
+    metrics <- binary_metrics(
+      test$outcome,
+      test_predictions[[index]],
+      thresholds[[index]]
+    )
+    data.frame(
+      model = names(models)[[index]],
+      test_n = nrow(test),
+      as.list(metrics),
+      row.names = NULL,
+      check.names = FALSE
+    )
+  }))
 
-cm <- yardstick::conf_mat(
-  results,
-  truth = truth,
-  estimate = estimate
-)
+  coefficients <- do.call(rbind, lapply(seq_along(models), function(index) {
+    summary_table <- coef(summary(models[[index]]))
+    data.frame(
+      model = names(models)[[index]],
+      term = rownames(summary_table),
+      estimate = summary_table[, "Estimate"],
+      standard_error = summary_table[, "Std. Error"],
+      z_value = summary_table[, "z value"],
+      p_value = summary_table[, "Pr(>|z|)"],
+      row.names = NULL,
+      check.names = FALSE
+    )
+  }))
 
-cm
+  dir.create(OUTPUT_DIR, recursive = TRUE, showWarnings = FALSE)
+  write.csv(performance, file.path(OUTPUT_DIR, "test_metrics.csv"), row.names = FALSE)
+  write.csv(
+    coefficients,
+    file.path(OUTPUT_DIR, "model_coefficients.csv"),
+    row.names = FALSE
+  )
 
-# Sensitivity
+  grDevices::png(file.path(OUTPUT_DIR, "roc_curves.png"), width = 900, height = 700)
+  save_roc_plot(test, test_predictions)
+  grDevices::dev.off()
 
-sensitivity_result <- yardstick::sens(
-  results,
-  truth = truth,
-  estimate = estimate,
-  event_level = "second"
-)
+  grDevices::png(
+    file.path(OUTPUT_DIR, "glucose_probability.png"),
+    width = 900,
+    height = 700
+  )
+  save_probability_plot(models[[1]], train)
+  grDevices::dev.off()
 
-sensitivity_result
+  cat("Valid observations:", nrow(data), "\n")
+  cat("Training observations:", nrow(train), "\n")
+  cat("Held-out test observations:", nrow(test), "\n\n")
+  print(performance, row.names = FALSE, digits = 3)
+  cat("\nResults written to:", OUTPUT_DIR, "\n")
+}
 
-# Specificity
-
-specificity_result <- yardstick::spec(
-  results,
-  truth = truth,
-  estimate = estimate,
-  event_level = "second"
-)
-
-specificity_result
-
-# Extract numeric sensitivity and specificity
-
-sensitivity_value <- sensitivity_result$.estimate
-
-specificity_value <- specificity_result$.estimate
-
-# Balanced accuracy
-
-balanced_accuracy <- (sensitivity_value +
-  specificity_value) /
-  2
-
-cat(
-  "Balanced Accuracy:",
-  balanced_accuracy,
-  "\n"
-)
-
-# Youden's J statistic at the 0.5 cutoff
-
-youden_j <- (sensitivity_value +
-  specificity_value) -
-  1
-
-cat(
-  "Youden's J:",
-  youden_j,
-  "\n"
-)
-
-# Calculate the main classification metrics together
-
-classification_metrics <- yardstick::metric_set(
-  yardstick::sens,
-  yardstick::spec,
-  yardstick::bal_accuracy,
-  yardstick::accuracy
-)
-
-classification_metrics(
-  results,
-  truth = truth,
-  estimate = estimate,
-  event_level = "second"
-)
-
-# ROC curve using yardstick
-
-roc_input <- data.frame(
-  truth = factor(
-    diabetes_data$outcome,
-    levels = c("0", "1")
-  ),
-  .pred_1 = probs
-)
-
-roc_data <- yardstick::roc_curve(
-  roc_input,
-  truth = truth,
-  .pred_1,
-  event_level = "second"
-)
-
-# Plot ROC curve
-
-autoplot(
-  roc_data
-) +
-  labs(
-    title = "ROC Curve - Multivariable Logistic Regression",
-    x = "1 - Specificity",
-    y = "Sensitivity"
-  ) +
-  theme_minimal()
-
-# Calculate ROC-AUC using yardstick
-
-auc_result <- yardstick::roc_auc(
-  roc_input,
-  truth = truth,
-  .pred_1,
-  event_level = "second"
-)
-
-auc_result
+if (sys.nframe() == 0L) {
+  main()
+}
